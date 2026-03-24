@@ -1,0 +1,122 @@
+name: Build Android SDK Tools (API 36)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    env:
+      ABI: arm64-v8a
+      ANDROID_API: 36
+      # Try latest known tag; allow fallback
+      TAG: platform-tools-36.0.0
+
+    steps:
+      # ----------------------------------
+      # Checkout
+      # ----------------------------------
+      - uses: actions/checkout@v4
+
+      # ----------------------------------
+      # System deps
+      # ----------------------------------
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ninja-build \
+            cmake \
+            python3 \
+            git \
+            openjdk-17-jdk \
+            unzip \
+            wget \
+            libssl-dev \
+            zlib1g-dev
+
+      # ----------------------------------
+      # Cache AOSP sources
+      # ----------------------------------
+      - name: Cache sources
+        uses: actions/cache@v4
+        with:
+          path: src
+          key: aosp-${{ env.TAG }}
+
+      # ----------------------------------
+      # Install NDK (stable)
+      # ----------------------------------
+      - name: Install Android NDK
+        run: |
+          NDK_VERSION=26.3.11579264
+          wget https://dl.google.com/android/repository/android-ndk-${NDK_VERSION}-linux.zip
+          unzip -q android-ndk-${NDK_VERSION}-linux.zip
+          echo "NDK=$PWD/android-ndk-${NDK_VERSION}" >> $GITHUB_ENV
+
+      # ----------------------------------
+      # Fetch sources (API 36 aligned)
+      # ----------------------------------
+      - name: Fetch AOSP sources
+        run: |
+          python3 get_source.py --tags $TAG || \
+          python3 get_source.py
+
+      # ----------------------------------
+      # Build protobuf (host tool)
+      # ----------------------------------
+      - name: Build protoc
+        run: |
+          cd src/protobuf
+          mkdir -p build && cd build
+          cmake -GNinja -Dprotobuf_BUILD_TESTS=OFF ..
+          ninja -j$(nproc)
+
+          echo "PROTOC=$(pwd)/protoc" >> $GITHUB_ENV
+
+      # ----------------------------------
+      # Build tools (parallel targets)
+      # ----------------------------------
+      - name: Build aapt2
+        run: |
+          python3 build.py \
+            --ndk=$NDK \
+            --abi=$ABI \
+            --build=build/aapt2 \
+            --protoc=$PROTOC \
+            --target=aapt2
+
+      - name: Build adb
+        run: |
+          python3 build.py \
+            --ndk=$NDK \
+            --abi=$ABI \
+            --build=build/adb \
+            --protoc=$PROTOC \
+            --target=adb
+
+      - name: Build fastboot
+        run: |
+          python3 build.py \
+            --ndk=$NDK \
+            --abi=$ABI \
+            --build=build/fastboot \
+            --protoc=$PROTOC \
+            --target=fastboot
+
+      # ----------------------------------
+      # Collect outputs
+      # ----------------------------------
+      - name: Collect binaries
+        run: |
+          mkdir -p dist
+          find build -type f -executable -exec cp {} dist/ \;
+
+      # ----------------------------------
+      # Upload artifacts
+      # ----------------------------------
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-sdk-tools-api${{ env.ANDROID_API }}-${{ env.ABI }}
+          path: dist/
